@@ -34,9 +34,9 @@ class ChargeService : Service() {
         super.onCreate()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CH, "চার্জ লিমিট", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CH, "Charge Limit", NotificationManager.IMPORTANCE_LOW)
         )
-        val n = build("শুরু হচ্ছে...")
+        val n = build("Starting...")
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -63,8 +63,8 @@ class ChargeService : Service() {
         val v = if (suspended) 1 else 0
         worker.execute { Root.exec("echo $v > ${Root.NODE}") }
 
-        val text = if (suspended) "$pct% - চার্জ বন্ধ (লিমিট $limit%)"
-        else "$pct% - চার্জ চালু (লিমিট $limit%)"
+        val text = if (suspended) "$pct% - Charging stopped (limit $limit%)"
+        else "$pct% - Charging on (limit $limit%)"
         getSystemService(NotificationManager::class.java).notify(1, build(text))
     }
 
@@ -73,7 +73,7 @@ class ChargeService : Service() {
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CH)
-            .setContentTitle("চার্জ লিমিটার")
+            .setContentTitle("Charge Limiter")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
             .setContentIntent(pi)
@@ -86,7 +86,7 @@ class ChargeService : Service() {
             unregisterReceiver(rx)
         } catch (_: Exception) {
         }
-        // সার্ভিস বন্ধ হলে চার্জিং আবার চালু করে দেওয়া হয়
+        // Restore charging when the service stops
         worker.execute {
             Root.exec("echo 0 > ${Root.NODE}")
             Root.close()

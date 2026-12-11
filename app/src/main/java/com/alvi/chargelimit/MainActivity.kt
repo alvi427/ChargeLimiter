@@ -2,25 +2,41 @@ package com.alvi.chargelimit
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
 
     private lateinit var prefs: SharedPreferences
     private lateinit var info: TextView
+    private val io = Executors.newSingleThreadExecutor()
+    private var lastIntent: Intent? = null
+    private var cycles = "..."
+
+    private val RED = Color.parseColor("#E53935")
+    private val CARD = Color.parseColor("#161616")
+    private val GRAY = Color.parseColor("#B0B0B0")
 
     private val rx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -36,23 +52,30 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
 
-        val pad = (20 * resources.displayMetrics.density).toInt()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad * 2, pad, pad)
+            setPadding(dp(20), dp(40), dp(20), dp(24))
+            setBackgroundColor(Color.BLACK)
         }
 
-        info = TextView(this).apply { textSize = 18f }
-        root.addView(info)
+        root.addView(label("CHARGE LIMITER", 26f, RED).apply { typeface = Typeface.DEFAULT_BOLD })
+        root.addView(label("Root battery charge control", 13f, GRAY))
 
-        val limitLabel = TextView(this).apply { textSize = 16f; setPadding(0, pad, 0, 0) }
-        val limitBar = SeekBar(this).apply { max = MAXP; progress = prefs.getInt("limit", 80) - OFF }
-        val resumeLabel = TextView(this).apply { textSize = 16f; setPadding(0, pad, 0, 0) }
-        val resumeBar = SeekBar(this).apply { max = MAXP; progress = prefs.getInt("resume", 70) - OFF }
+        info = label("", 17f).apply {
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = bg(CARD, RED, 16)
+            setLineSpacing(0f, 1.25f)
+        }
+        root.addView(info, lp(top = 20))
+
+        val limitLabel = label("", 16f)
+        val limitBar = seek(prefs.getInt("limit", 80) - OFF)
+        val resumeLabel = label("", 16f)
+        val resumeBar = seek(prefs.getInt("resume", 70) - OFF)
 
         fun refresh() {
-            limitLabel.text = "চার্জ বন্ধ হবে: ${prefs.getInt("limit", 80)}%"
-            resumeLabel.text = "আবার চালু হবে: ${prefs.getInt("resume", 70)}%"
+            limitLabel.text = "Stop charging at: ${prefs.getInt("limit", 80)}%"
+            resumeLabel.text = "Resume charging at: ${prefs.getInt("resume", 70)}%"
         }
 
         limitBar.setOnSeekBarChangeListener(listener { v ->
@@ -72,43 +95,75 @@ class MainActivity : Activity() {
         })
         refresh()
 
-        root.addView(limitLabel)
+        root.addView(limitLabel, lp(top = 22))
         root.addView(limitBar)
-        root.addView(resumeLabel)
+        root.addView(resumeLabel, lp(top = 10))
         root.addView(resumeBar)
 
+        val on = intArrayOf(android.R.attr.state_checked)
+        val off = intArrayOf()
         val sw = Switch(this).apply {
-            text = "চার্জ লিমিট চালু"
+            text = "Enable charge limit"
             textSize = 18f
-            setPadding(0, pad, 0, pad)
+            setTextColor(Color.WHITE)
+            thumbTintList = ColorStateList(arrayOf(on, off), intArrayOf(RED, GRAY))
+            trackTintList = ColorStateList(
+                arrayOf(on, off),
+                intArrayOf(Color.parseColor("#66E53935"), Color.parseColor("#44FFFFFF"))
+            )
             isChecked = prefs.getBoolean("enabled", false)
-            setOnCheckedChangeListener { _, on ->
-                prefs.edit().putBoolean("enabled", on).apply()
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("enabled", checked).apply()
                 val svc = Intent(this@MainActivity, ChargeService::class.java)
-                if (on) startForegroundService(svc) else stopService(svc)
+                if (checked) startForegroundService(svc) else stopService(svc)
             }
         }
-        root.addView(sw)
+        root.addView(sw, lp(top = 22))
 
-        root.addView(Button(this).apply {
-            text = "টেস্ট: চার্জ বন্ধ"
-            setOnClickListener { test(1) }
-        })
-        root.addView(Button(this).apply {
-            text = "টেস্ট: চার্জ চালু"
-            setOnClickListener { test(0) }
-        })
+        root.addView(button("Test: stop charging", true) { test(1) }, lp(top = 22))
+        root.addView(button("Test: resume charging", true) { test(0) }, lp(top = 10))
+        root.addView(button("Developer Info", false) { showDev() }, lp(top = 22))
 
-        setContentView(root)
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(root)
+        })
     }
 
-    private fun test(v: Int) {
-        Thread {
-            val ok = Root.exec("echo $v > ${Root.NODE}")
-            runOnUiThread {
-                Toast.makeText(this, if (ok) "কমান্ড পাঠানো হয়েছে" else "root পাওয়া যায়নি", Toast.LENGTH_SHORT).show()
-            }
-        }.start()
+    // ---------- UI helpers ----------
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun lp(top: Int = 0) = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+    ).apply { topMargin = dp(top) }
+
+    private fun bg(fill: Int, stroke: Int?, radius: Int) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = dp(radius).toFloat()
+        if (stroke != null) setStroke(dp(1), stroke)
+    }
+
+    private fun label(t: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
+        text = t
+        textSize = size
+        setTextColor(color)
+    }
+
+    private fun button(t: String, filled: Boolean, f: () -> Unit) = Button(this).apply {
+        text = t
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        background = if (filled) bg(RED, null, 12) else bg(Color.BLACK, RED, 12)
+        setOnClickListener { f() }
+    }
+
+    private fun seek(progress: Int) = SeekBar(this).apply {
+        max = MAXP
+        this.progress = progress
+        progressTintList = ColorStateList.valueOf(RED)
+        thumbTintList = ColorStateList.valueOf(RED)
+        progressBackgroundTintList = ColorStateList.valueOf(Color.DKGRAY)
     }
 
     private fun listener(f: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
@@ -119,22 +174,94 @@ class MainActivity : Activity() {
         override fun onStopTrackingTouch(s: SeekBar) {}
     }
 
+    // ---------- actions ----------
+
+    private fun test(v: Int) {
+        io.execute {
+            val ok = Root.exec("echo $v > ${Root.NODE}")
+            runOnUiThread {
+                Toast.makeText(
+                    this,
+                    if (ok) "Command sent" else "Root not available",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun open(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "No app found to open this", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showDev() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(24), dp(24), dp(16))
+            background = bg(Color.BLACK, RED, 20)
+        }
+        box.addView(label("Developer Info", 22f, RED).apply { typeface = Typeface.DEFAULT_BOLD })
+
+        box.addView(label("Name", 12f, GRAY), lp(top = 18))
+        box.addView(label("ALVI", 18f))
+
+        box.addView(label("GitHub", 12f, GRAY), lp(top = 14))
+        box.addView(label("github.com/alvi427", 16f, RED).apply {
+            setOnClickListener { open(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/alvi427"))) }
+        })
+
+        box.addView(label("Email", 12f, GRAY), lp(top = 14))
+        box.addView(label("mail.with.alvi@gmail.com", 16f, RED).apply {
+            setOnClickListener {
+                open(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:mail.with.alvi@gmail.com")))
+            }
+        })
+
+        val d = AlertDialog.Builder(this).setView(box).create()
+        box.addView(button("Close", true) { d.dismiss() }, lp(top = 22))
+        d.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        d.show()
+    }
+
+    // ---------- battery info ----------
+
+    private fun loadCycles() {
+        io.execute {
+            var c = Root.cat(Root.CYCLE)
+            if (c == null && Build.VERSION.SDK_INT >= 34) {
+                val n = lastIntent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1) ?: -1
+                if (n > 0) c = n.toString()
+            }
+            cycles = c ?: "N/A"
+            runOnUiThread { lastIntent?.let { show(it) } }
+        }
+    }
+
     private fun show(i: Intent) {
+        lastIntent = i
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
         val st = when (i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)) {
-            BatteryManager.BATTERY_STATUS_CHARGING -> "চার্জ হচ্ছে"
-            BatteryManager.BATTERY_STATUS_DISCHARGING -> "ডিসচার্জ হচ্ছে"
-            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "চার্জ হচ্ছে না"
-            BatteryManager.BATTERY_STATUS_FULL -> "পূর্ণ"
-            else -> "অজানা"
+            BatteryManager.BATTERY_STATUS_CHARGING -> "Charging"
+            BatteryManager.BATTERY_STATUS_DISCHARGING -> "Discharging"
+            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "Not charging"
+            BatteryManager.BATTERY_STATUS_FULL -> "Full"
+            else -> "Unknown"
         }
-        info.text = "ব্যাটারি: ${level * 100 / scale}%\nঅবস্থা: $st"
+        val temp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
+        info.text = "Battery: ${level * 100 / scale}%\n" +
+            "Status: $st\n" +
+            "Temperature: ${String.format("%.1f", temp)} °C\n" +
+            "Cycle count: $cycles"
     }
 
     override fun onResume() {
         super.onResume()
         registerReceiver(rx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { show(it) }
+        loadCycles()
     }
 
     override fun onPause() {

@@ -1,7 +1,10 @@
 package com.alvi.chargelimit
 
+import java.io.File
+
 object Root {
     const val NODE = "/sys/class/power_supply/battery/input_suspend"
+    const val CYCLE = "/sys/class/power_supply/battery/cycle_count"
 
     private var proc: Process? = null
 
@@ -20,6 +23,23 @@ object Root {
         } catch (e: Exception) {
             proc = null
             false
+        }
+    }
+
+    /** Reads a file: directly first, then through root if that fails. */
+    fun cat(path: String): String? {
+        try {
+            val t = File(path).readText().trim()
+            if (t.isNotEmpty()) return t
+        } catch (_: Exception) {
+        }
+        return try {
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "cat $path"))
+            val t = p.inputStream.bufferedReader().readText().trim()
+            p.waitFor()
+            if (t.isEmpty()) null else t
+        } catch (e: Exception) {
+            null
         }
     }
 
