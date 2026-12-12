@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import java.util.concurrent.Executors
 
 class ChargeService : Service() {
@@ -28,6 +29,7 @@ class ChargeService : Service() {
     private var looping = false
     private var lastIntent: Intent? = null
     private var lastText = ""
+    private var wl: PowerManager.WakeLock? = null
 
     @Volatile private var limiting = false
     @Volatile private var origUa = DEFAULT_UA
@@ -38,26 +40,27 @@ class ChargeService : Service() {
         }
     }
 
-    // Runs every second while charging with the speed limit on.
+    // Runs once a second while charging with the speed limit on.
     // The firmware keeps resetting the current, so we lower it again each time.
     private val tick = object : Runnable {
         override fun run() {
             val p = prefs()
             if (!p.getBoolean("speed_enabled", false) || !plugged) {
-                looping = false
+                stopLoop()
                 worker.execute { restoreCurrent() }
                 return
             }
             val target = minOf(p.getInt("speed_ma", 1500) * 1000, origUa)
             limiting = true
-            // only ever lowers the value, never raises it
+            // Only ever lowers the value, never raises it.
+            // Uses shell builtins only (no process is forked per tick).
             worker.execute {
                 Root.exec(
-                    "v=\$(cat ${Root.CURRENT}); " +
+                    "read v < ${Root.CURRENT}; " +
                         "[ \"\$v\" -gt $target ] && echo $target > ${Root.CURRENT}"
                 )
             }
-            handler.postDelayed(this, 1000)
+            handler.postDelayed(this, TICK_MS)
         }
     }
 
@@ -108,6 +111,9 @@ class ChargeService : Service() {
         val p = prefs()
         val limitOn = p.getBoolean("enabled", false)
         val speedOn = p.getBoolean("speed_enabled", false)
+        if (p.getBoolean("track_temp", false)) {
+            TempStats.update(p, i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0), plugged)
+        }
         var text = "$pct%"
 
         if (limitOn) {
@@ -126,15 +132,29 @@ class ChargeService : Service() {
 
         if (speedOn) text += " | max ${p.getInt("speed_ma", 1500)} mA"
 
-        if (speedOn && plugged && !looping) {
-            looping = true
-            handler.post(tick)
-        }
+        if (speedOn && plugged && !looping) startLoop()
 
         if (text != lastText) {
             lastText = text
             getSystemService(NotificationManager::class.java).notify(1, build(text))
         }
+    }
+
+    private fun startLoop() {
+        looping = true
+        if (wl == null) {
+            wl = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chargelimiter:speed")
+                .apply { setReferenceCounted(false) }
+        }
+        // keeps the CPU running with the screen off, so the loop never pauses
+        wl?.acquire()
+        handler.post(tick)
+    }
+
+    private fun stopLoop() {
+        looping = false
+        wl?.let { if (it.isHeld) it.release() }
     }
 
     private fun restoreCurrent() {
@@ -159,6 +179,7 @@ class ChargeService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(tick)
+        stopLoop()
         try {
             unregisterReceiver(rx)
         } catch (_: Exception) {
@@ -176,5 +197,6 @@ class ChargeService : Service() {
     companion object {
         const val CH = "charge_limit"
         const val DEFAULT_UA = 3480000
+        const val TICK_MS = 1000L
     }
 }

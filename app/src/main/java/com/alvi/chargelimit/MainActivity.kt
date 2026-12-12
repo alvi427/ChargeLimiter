@@ -17,6 +17,8 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -30,6 +32,8 @@ class MainActivity : Activity() {
 
     private lateinit var prefs: SharedPreferences
     private lateinit var info: TextView
+    private lateinit var tempView: TextView
+    private val ui = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private var lastIntent: Intent? = null
     private var cycles = "..."
@@ -41,6 +45,8 @@ class MainActivity : Activity() {
     private val rx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             show(i)
+            // the service saves the new stats a moment later
+            ui.postDelayed({ showTemp() }, 500)
         }
     }
 
@@ -126,13 +132,33 @@ class MainActivity : Activity() {
         root.addView(
             label(
                 "Lower current = slower, gentler charging. The firmware keeps resetting it, " +
-                    "so the app rewrites it every second while charging.",
+                    "so while charging the app rewrites it every second and keeps the CPU awake.",
                 12f, GRAY
             )
         )
         root.addView(speedLabel, lp(top = 12))
         root.addView(speedBar)
         root.addView(themedSwitch("Enable speed limit", "speed_enabled"), lp(top = 12))
+
+        root.addView(label("Temperature", 20f, RED).apply { typeface = Typeface.DEFAULT_BOLD }, lp(top = 28))
+        root.addView(
+            label(
+                "Min, average and max cover the current charging session and reset when you plug in. " +
+                    "Turn tracking on to record them in the background.",
+                12f, GRAY
+            )
+        )
+        tempView = label("", 17f).apply {
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = bg(CARD, RED, 16)
+            setLineSpacing(0f, 1.25f)
+        }
+        root.addView(tempView, lp(top = 12))
+        root.addView(themedSwitch("Track temperature while charging", "track_temp"), lp(top = 12))
+        root.addView(button("Reset temperature stats", false) {
+            TempStats.reset(prefs)
+            showTemp()
+        }, lp(top = 8))
 
         root.addView(button("Test: stop charging", true) { test(1) }, lp(top = 22))
         root.addView(button("Test: resume charging", true) { test(0) }, lp(top = 10))
@@ -210,7 +236,9 @@ class MainActivity : Activity() {
 
     private fun syncService() {
         val svc = Intent(this, ChargeService::class.java)
-        if (prefs.getBoolean("enabled", false) || prefs.getBoolean("speed_enabled", false)) {
+        if (prefs.getBoolean("enabled", false) || prefs.getBoolean("speed_enabled", false) ||
+            prefs.getBoolean("track_temp", false)
+        ) {
             startForegroundService(svc)
         } else {
             stopService(svc)
@@ -283,6 +311,17 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun fmt(v: Double) = String.format("%.1f °C", v)
+
+    private fun showTemp() {
+        val cur = lastIntent?.let { fmt(it.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0) } ?: "-"
+        val cnt = prefs.getInt("t_cnt", 0)
+        val mn = if (cnt > 0) fmt(prefs.getInt("t_min", 0) / 10.0) else "-"
+        val mx = if (cnt > 0) fmt(prefs.getInt("t_max", 0) / 10.0) else "-"
+        val avg = if (cnt > 0) fmt(prefs.getLong("t_sum", 0L).toDouble() / cnt / 10.0) else "-"
+        tempView.text = "Current: $cur\nMinimum: $mn\nAverage: $avg\nMaximum: $mx"
+    }
+
     private fun show(i: Intent) {
         lastIntent = i
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -294,11 +333,10 @@ class MainActivity : Activity() {
             BatteryManager.BATTERY_STATUS_FULL -> "Full"
             else -> "Unknown"
         }
-        val temp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
         info.text = "Battery: ${level * 100 / scale}%\n" +
             "Status: $st\n" +
-            "Temperature: ${String.format("%.1f", temp)} °C\n" +
             "Cycle count: $cycles"
+        showTemp()
     }
 
     override fun onResume() {
@@ -308,6 +346,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        ui.removeCallbacksAndMessages(null)
         try {
             unregisterReceiver(rx)
         } catch (_: Exception) {
