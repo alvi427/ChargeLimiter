@@ -25,14 +25,14 @@ class ChargeService : Service() {
     private val handler = Handler(Looper.getMainLooper())
 
     private var suspended = false
-    private var plugged = false
     private var looping = false
     private var lastIntent: Intent? = null
     private var lastText = ""
     private var wl: PowerManager.WakeLock? = null
 
+    @Volatile private var plugged = false
     @Volatile private var limiting = false
-    @Volatile private var origUa = DEFAULT_UA
+    @Volatile private var origUa = 0
 
     private val rx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -40,24 +40,21 @@ class ChargeService : Service() {
         }
     }
 
-    // Runs once a second while charging with the speed limit on.
+    // Runs once a second while charging with low temperature charging on.
     // The firmware keeps resetting the current, so we lower it again each time.
     private val tick = object : Runnable {
         override fun run() {
-            val p = prefs()
-            if (!p.getBoolean("speed_enabled", false) || !plugged) {
+            if (!prefs().getBoolean("low_temp", false) || !plugged) {
                 stopLoop()
                 worker.execute { restoreCurrent() }
                 return
             }
-            val target = minOf(p.getInt("speed_ma", 1500) * 1000, origUa)
             limiting = true
-            // Only ever lowers the value, never raises it.
-            // Uses shell builtins only (no process is forked per tick).
+            // Only ever lowers the value, never raises it. Shell builtins only.
             worker.execute {
                 Root.exec(
                     "read v < ${Root.CURRENT}; " +
-                        "[ \"\$v\" -gt $target ] && echo $target > ${Root.CURRENT}"
+                        "[ \"\$v\" -gt $LOW_TEMP_UA ] && echo $LOW_TEMP_UA > ${Root.CURRENT}"
                 )
             }
             handler.postDelayed(this, TICK_MS)
@@ -76,6 +73,7 @@ class ChargeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        origUa = prefs().getInt("orig_ua2", 0)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CH, "Charge Limit", NotificationManager.IMPORTANCE_LOW)
@@ -87,16 +85,7 @@ class ChargeService : Service() {
             startForeground(1, n)
         }
         val pkg = packageName
-        worker.execute {
-            Root.exec("dumpsys deviceidle whitelist +$pkg >/dev/null 2>&1")
-            // remember the firmware's normal charge current (highest value ever seen)
-            val v = Root.cat(Root.CURRENT)?.toIntOrNull() ?: 0
-            val o = maxOf(v, prefs().getInt("orig_ua", 0))
-            if (o > 0) {
-                origUa = o
-                prefs().edit().putInt("orig_ua", o).apply()
-            }
-        }
+        worker.execute { Root.exec("dumpsys deviceidle whitelist +$pkg >/dev/null 2>&1") }
         registerReceiver(rx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { handle(it) }
     }
 
@@ -110,7 +99,7 @@ class ChargeService : Service() {
 
         val p = prefs()
         val limitOn = p.getBoolean("enabled", false)
-        val speedOn = p.getBoolean("speed_enabled", false)
+        val lowOn = p.getBoolean("low_temp", false)
         if (p.getBoolean("track_temp", false)) {
             TempStats.update(p, i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0), plugged)
         }
@@ -130,9 +119,9 @@ class ChargeService : Service() {
             worker.execute { Root.exec("echo 0 > ${Root.NODE}") }
         }
 
-        if (speedOn) text += " | max ${p.getInt("speed_ma", 1500)} mA"
+        if (lowOn) text += " | low temp charging"
 
-        if (speedOn && plugged && !looping) startLoop()
+        if (lowOn && plugged && !looping) startLoop()
 
         if (text != lastText) {
             lastText = text
@@ -144,11 +133,14 @@ class ChargeService : Service() {
         looping = true
         if (wl == null) {
             wl = (getSystemService(Context.POWER_SERVICE) as PowerManager)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chargelimiter:speed")
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chargelimiter:lowtemp")
                 .apply { setReferenceCounted(false) }
         }
         // keeps the CPU running with the screen off, so the loop never pauses
         wl?.acquire()
+        // Remember the firmware's normal charge current, but only a real
+        // charging value (never a low one read while unplugged or throttled).
+        worker.execute { captureOriginal() }
         handler.post(tick)
     }
 
@@ -157,9 +149,18 @@ class ChargeService : Service() {
         wl?.let { if (it.isHeld) it.release() }
     }
 
+    private fun captureOriginal() {
+        val v = Root.cat(Root.CURRENT)?.toIntOrNull() ?: return
+        if (v > LOW_TEMP_UA && v > origUa) {
+            origUa = v
+            prefs().edit().putInt("orig_ua2", v).apply()
+        }
+    }
+
     private fun restoreCurrent() {
         if (limiting) {
-            Root.exec("echo $origUa > ${Root.CURRENT}")
+            // if we never saw the original value, the firmware resets it by itself
+            if (origUa > 0) Root.exec("echo $origUa > ${Root.CURRENT}")
             limiting = false
         }
     }
@@ -196,7 +197,7 @@ class ChargeService : Service() {
 
     companion object {
         const val CH = "charge_limit"
-        const val DEFAULT_UA = 3480000
+        const val LOW_TEMP_UA = 1000000
         const val TICK_MS = 1000L
     }
 }

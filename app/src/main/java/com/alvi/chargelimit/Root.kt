@@ -6,6 +6,8 @@ object Root {
     const val NODE = "/sys/class/power_supply/battery/input_suspend"
     const val CYCLE = "/sys/class/power_supply/battery/cycle_count"
     const val CURRENT = "/sys/class/power_supply/primary_chg/constant_charge_current"
+    const val FULL = "/sys/class/power_supply/battery/charge_full"
+    const val DESIGN = "/sys/class/power_supply/battery/charge_full_design"
 
     private var proc: Process? = null
 

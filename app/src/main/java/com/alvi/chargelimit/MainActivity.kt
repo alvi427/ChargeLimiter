@@ -37,6 +37,7 @@ class MainActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private var lastIntent: Intent? = null
     private var cycles = "..."
+    private var health = "..."
 
     private val RED = Color.parseColor("#E53935")
     private val CARD = Color.parseColor("#161616")
@@ -108,37 +109,16 @@ class MainActivity : Activity() {
 
         root.addView(themedSwitch("Enable charge limit", "enabled"), lp(top = 22))
 
-        val speedLabel = label("", 16f)
-        val speedBar = seek(0).apply {
-            max = SMAX
-            progress = (prefs.getInt("speed_ma", 1500) - SPEED_MIN) / 100
-        }
-        fun refreshSpeed() {
-            speedLabel.text = "Max charge current: ${prefs.getInt("speed_ma", 1500)} mA"
-        }
-        speedBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    prefs.edit().putInt("speed_ma", SPEED_MIN + p * 100).apply()
-                    refreshSpeed()
-                }
-            }
-            override fun onStartTrackingTouch(s: SeekBar) {}
-            override fun onStopTrackingTouch(s: SeekBar) {}
-        })
-        refreshSpeed()
-
-        root.addView(label("Charging speed", 20f, RED).apply { typeface = Typeface.DEFAULT_BOLD }, lp(top = 28))
+        root.addView(label("Low temperature charging", 20f, RED).apply { typeface = Typeface.DEFAULT_BOLD }, lp(top = 28))
         root.addView(
             label(
-                "Lower current = slower, gentler charging. The firmware keeps resetting it, " +
-                    "so while charging the app rewrites it every second and keeps the CPU awake.",
+                "Limits the charge current to 1000 mA so the phone stays cooler. " +
+                    "Charging is slower. The firmware keeps resetting the current, so while " +
+                    "charging the app rewrites it every second and keeps the CPU awake.",
                 12f, GRAY
             )
         )
-        root.addView(speedLabel, lp(top = 12))
-        root.addView(speedBar)
-        root.addView(themedSwitch("Enable speed limit", "speed_enabled"), lp(top = 12))
+        root.addView(themedSwitch("Low temperature charging (1000 mA)", "low_temp"), lp(top = 12))
 
         root.addView(label("Temperature", 20f, RED).apply { typeface = Typeface.DEFAULT_BOLD }, lp(top = 28))
         root.addView(
@@ -236,7 +216,7 @@ class MainActivity : Activity() {
 
     private fun syncService() {
         val svc = Intent(this, ChargeService::class.java)
-        if (prefs.getBoolean("enabled", false) || prefs.getBoolean("speed_enabled", false) ||
+        if (prefs.getBoolean("enabled", false) || prefs.getBoolean("low_temp", false) ||
             prefs.getBoolean("track_temp", false)
         ) {
             startForegroundService(svc)
@@ -299,7 +279,7 @@ class MainActivity : Activity() {
 
     // ---------- battery info ----------
 
-    private fun loadCycles() {
+    private fun loadInfo() {
         io.execute {
             var c = Root.cat(Root.CYCLE)
             if (c == null && Build.VERSION.SDK_INT >= 34) {
@@ -307,6 +287,11 @@ class MainActivity : Activity() {
                 if (n > 0) c = n.toString()
             }
             cycles = c ?: "N/A"
+            val full = Root.cat(Root.FULL)?.toLongOrNull() ?: 0L
+            val design = Root.cat(Root.DESIGN)?.toLongOrNull() ?: 0L
+            health = if (full > 0 && design > 0) {
+                String.format("%.0f%%", full * 100.0 / design)
+            } else "N/A"
             runOnUiThread { lastIntent?.let { show(it) } }
         }
     }
@@ -314,12 +299,11 @@ class MainActivity : Activity() {
     private fun fmt(v: Double) = String.format("%.1f °C", v)
 
     private fun showTemp() {
-        val cur = lastIntent?.let { fmt(it.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0) } ?: "-"
         val cnt = prefs.getInt("t_cnt", 0)
         val mn = if (cnt > 0) fmt(prefs.getInt("t_min", 0) / 10.0) else "-"
         val mx = if (cnt > 0) fmt(prefs.getInt("t_max", 0) / 10.0) else "-"
         val avg = if (cnt > 0) fmt(prefs.getLong("t_sum", 0L).toDouble() / cnt / 10.0) else "-"
-        tempView.text = "Current: $cur\nMinimum: $mn\nAverage: $avg\nMaximum: $mx"
+        tempView.text = "Minimum: $mn\nAverage: $avg\nMaximum: $mx"
     }
 
     private fun show(i: Intent) {
@@ -333,16 +317,19 @@ class MainActivity : Activity() {
             BatteryManager.BATTERY_STATUS_FULL -> "Full"
             else -> "Unknown"
         }
+        val temp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
         info.text = "Battery: ${level * 100 / scale}%\n" +
+            "Cycle count: $cycles\n" +
+            "Battery health: $health\n" +
             "Status: $st\n" +
-            "Cycle count: $cycles"
+            "Temperature: ${fmt(temp)}"
         showTemp()
     }
 
     override fun onResume() {
         super.onResume()
         registerReceiver(rx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { show(it) }
-        loadCycles()
+        loadInfo()
     }
 
     override fun onPause() {
@@ -357,7 +344,5 @@ class MainActivity : Activity() {
     companion object {
         const val OFF = 20
         const val MAXP = 80
-        const val SPEED_MIN = 500
-        const val SMAX = 30
     }
 }
